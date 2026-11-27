@@ -8,6 +8,8 @@ type Branch = "MANIZALES" | "ARMENIA";
 type View = "payroll" | "staff" | "fees" | "supports" | "costs" | "reports" | "settings";
 type Category = "LABORAL" | "HONORARIOS" | "APOYO_OTRA_SEDE";
 type Profile = { display_name: string; role: "MANAGER_MANIZALES" | "MANAGER_ARMENIA" };
+type ReportSigners = { manager_name: string; accountant_name: string };
+type PersonnelDates = { full_name: string; start_date: string | null; last_work_day: string | null; retirement_report_period: string | null };
 type Worker = { id: string; full_name: string; document_number: string | null; monthly_salary: number; transport_allowance: number; category: Category; payment_mode: "MENSUAL" | "PROCEDIMIENTO" | "HORA" | "REFERENCIA"; role_title: string | null; notes: string | null; start_date: string | null };
 type PayrollRow = { id: string; name: string; documentNumber: string | null; salary: number; transportAllowance: number; startDate: string | null; days: number; unpaid: number; sick12: number; sick3: number; sick91: number; additional: number; overtime: number; holiday: number; otherIncome: number; other: number; note: string };
 type WorkerDraft = { id?: string; full_name: string; document_number: string; role_title: string; monthly_salary: string; category: Category; payment_mode: "MENSUAL" | "PROCEDIMIENTO" | "HORA" | "REFERENCIA"; notes: string; start_date: string };
@@ -64,9 +66,24 @@ const reportWidths = [7, 53, 18, 15, 17, 16, 12, 14, 15, 15, 18, 18, 20, 17, 19,
 const reportMoney = new Set([4, 5, 7, 10, 11, 12, 13, 14, 15, 16, 17]);
 const reportTotals = new Set([4, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]);
 const reportNumber = new Intl.NumberFormat("es-CO", { maximumFractionDigits: 2 });
-const reportSigners = ["Gerente", "Contador"] as const;
+const todayInBogota = () => new Intl.DateTimeFormat("sv-SE", { dateStyle: "short", timeZone: "America/Bogota" }).format(new Date());
+const reportDate = new Intl.DateTimeFormat("es-CO", { dateStyle: "long", timeZone: "UTC" });
 
-function payrollReport(rows: PayrollRow[], branch: Branch, period: string) {
+function personnelNotes(workers: PersonnelDates[], period: string) {
+  const formatDate = (date: string) => reportDate.format(new Date(`${date}T00:00:00Z`));
+  return workers.flatMap(worker => {
+    const notes: string[] = [];
+    if (worker.start_date?.slice(0, 7) === period && worker.start_date) {
+      notes.push(`Ingreso de personal: ${worker.full_name}, fecha de ingreso ${formatDate(worker.start_date)}.`);
+    }
+    if (worker.retirement_report_period === `${period}-01` && worker.last_work_day) {
+      notes.push(`Retiro de personal: ${worker.full_name}, último día trabajado ${formatDate(worker.last_work_day)}.`);
+    }
+    return notes;
+  });
+}
+
+function payrollReport(rows: PayrollRow[], branch: Branch, period: string, personnel: PersonnelDates[], names?: ReportSigners) {
   const [year, month] = period.split("-").map(Number);
   const periodLabel = month >= 1 && month <= 12
     ? new Intl.DateTimeFormat("es-CO", { month: "long", year: "numeric", timeZone: "UTC" }).format(new Date(Date.UTC(year, month - 1, 1)))
@@ -88,7 +105,8 @@ function payrollReport(rows: PayrollRow[], branch: Branch, period: string) {
     ].filter(Boolean);
     return details.length ? [`${row.name}: ${details.join(" ")}`] : [];
   });
-  return { headings, entries, totals, notes };
+  const signers = [{ role: "Gerente", name: names?.manager_name ?? "" }, { role: "Contador", name: names?.accountant_name ?? "" }];
+  return { headings, entries, totals, notes: [...personnelNotes(personnel, period), ...notes], signers };
 }
 
 function PayrollReport({ report }: { report: ReturnType<typeof payrollReport> }) {
@@ -113,7 +131,7 @@ function PayrollReport({ report }: { report: ReturnType<typeof payrollReport> })
       </table>
     </div>
     <div className="report-notes"><h3>Notas</h3>{report.notes.length ? <ul>{report.notes.map((note, index) => <li key={index}>{note}</li>)}</ul> : <p>Sin notas registradas.</p>}</div>
-    <div className="report-signatures">{reportSigners.map(role => <div key={role}>{role}</div>)}</div>
+    <div className="report-signatures">{report.signers.map(({ role, name }) => <div key={role}>{name && <><strong>{name}</strong><br /></>}{role}</div>)}</div>
   </section>;
 }
 
@@ -122,6 +140,12 @@ export default function Home() {
   const [editingPayroll, setEditingPayroll] = useState(false);
   const [branch, setBranch] = useState<Branch>("MANIZALES");
   const [workers, setWorkers] = useState<Worker[]>([]);
+  const [personnel, setPersonnel] = useState<{ branch: Branch; rows: PersonnelDates[] } | null>(null);
+  const [signers, setSigners] = useState<Partial<Record<Branch, ReportSigners>>>({});
+  const [retiringWorker, setRetiringWorker] = useState<Worker | null>(null);
+  const [retiring, setRetiring] = useState(false);
+  const [retirementError, setRetirementError] = useState("");
+  const [personnelRevision, setPersonnelRevision] = useState(0);
   const [rows, setRows] = useState<PayrollRow[]>([]);
   const [quantities, setQuantities] = useState<Record<string, number>>({});
   const [feeDetails, setFeeDetails] = useState<Record<string, { quantity: number; withholding: number; ica: number; other: number }>>({});
@@ -166,9 +190,28 @@ export default function Home() {
     setFeeDetails(detailMap); setWorkers(next); setRows(next.filter(item => item.category === "LABORAL").map(item => { const entry = byWorker.get(item.id); return { id: item.id, name: item.full_name, documentNumber: item.document_number, salary: item.monthly_salary, transportAllowance: item.transport_allowance, startDate: item.start_date, days: Number(entry?.days_in_period ?? 30), unpaid: Number(entry?.unpaid_leave_days ?? 0), sick12: Number(entry?.sick_days_1_2 ?? 0), sick3: Number(entry?.sick_days_3_plus ?? 0), sick91: Number(entry?.sick_days_91_180 ?? 0), additional: Number(entry?.additional_hours ?? 0), overtime: Number(entry?.daytime_overtime_hours ?? 0), holiday: Number(entry?.sunday_holiday_hours ?? 0), otherIncome: Number(entry?.other_income ?? 0), other: Number(entry?.other_deductions ?? 0), note: entry?.notes ?? "" }; }));
   };
   useEffect(() => { void loadWorkers(); }, [sessionEmail, branch, period]);
+  useEffect(() => {
+    if (!supabase || !sessionEmail) return;
+    let current = true;
+    const loadReportDetails = async () => {
+      const [movements, names] = await Promise.all([
+        supabase.from("employees").select("full_name,start_date,last_work_day,retirement_report_period").eq("branch", branch).eq("category", "LABORAL").order("full_name"),
+        supabase.from("payroll_report_signers").select("manager_name,accountant_name").eq("branch", branch).maybeSingle(),
+      ]);
+      if (!current) return;
+      if (movements.error || names.error) {
+        setMessage("No se pudieron consultar los movimientos de personal o los firmantes.");
+        return;
+      }
+      setPersonnel({ branch, rows: movements.data ?? [] });
+      setSigners(previous => ({ ...previous, [branch]: names.data ?? { manager_name: "", accountant_name: "" } }));
+    };
+    void loadReportDetails();
+    return () => { current = false; };
+  }, [supabase, sessionEmail, branch, personnelRevision]);
 
   const signIn = async (event: FormEvent) => { event.preventDefault(); setAuthError(""); if (!supabase) return; const { error } = await supabase.auth.signInWithPassword({ email, password }); if (error) setAuthError("Correo o contraseña no válidos."); };
-  const signOut = async () => { await supabase?.auth.signOut(); setWorkers([]); setRows([]); setProfile(null); setUserId(null); };
+  const signOut = async () => { await supabase?.auth.signOut(); setWorkers([]); setRows([]); setPersonnel(null); setSigners({}); setProfile(null); setUserId(null); };
   const importExcel = async (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     event.target.value = "";
@@ -251,12 +294,44 @@ export default function Home() {
     if (!supabase) return;
     const record = { branch, full_name: name, document_number: newWorker.document_number.trim() || null, monthly_salary: salary, transport_allowance: newWorker.category === "LABORAL" && salary <= 3501810 ? 249095 : 0, category: newWorker.category, payment_mode: newWorker.category === "APOYO_OTRA_SEDE" ? "REFERENCIA" : newWorker.payment_mode, role_title: newWorker.role_title.trim() || null, notes: newWorker.notes.trim() || null, start_date: newWorker.start_date || null, active: true };
     const { error } = newWorker.id ? await supabase.from("employees").update(record).eq("id", newWorker.id) : await supabase.from("employees").upsert(record, { onConflict: "branch,full_name" });
-    if (!error) setShowWorkerForm(false); setMessage(error ? "No fue posible agregar el registro." : "Registro agregado para las próximas nóminas."); await loadWorkers();
+    if (!error) {
+      setShowWorkerForm(false);
+      setPersonnelRevision(revision => revision + 1);
+    }
+    setMessage(error ? "No fue posible agregar el registro." : "Registro agregado para las próximas nóminas."); await loadWorkers();
   };
-  const removeCollaborator = async (worker: Worker) => {
-    const reason = window.prompt(`Motivo del retiro de ${worker.full_name}:`)?.trim(); if (!reason || !supabase) return;
-    const { error } = await supabase.from("employees").update({ active: false, inactive_reason: reason, inactive_at: new Date().toISOString() }).eq("id", worker.id);
-    setMessage(error ? "No fue posible registrar el retiro." : "Retiro registrado. El historial de nómina se conserva."); await loadWorkers();
+  const saveRetirement = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!supabase || !retiringWorker || retiring) return;
+    const fields = new FormData(event.currentTarget);
+    const lastWorkDay = String(fields.get("lastWorkDay") ?? "");
+    const reportPeriod = String(fields.get("reportPeriod") ?? "");
+    const reason = String(fields.get("reason") ?? "").trim();
+    if (!reason || !lastWorkDay || !reportPeriod || reportPeriod < lastWorkDay.slice(0, 7) || lastWorkDay > todayInBogota()) {
+      setRetirementError("Indica el motivo, un último día trabajado válido y un período de reporte igual o posterior.");
+      return;
+    }
+    setRetiring(true);
+    const { error } = await supabase.from("employees").update({
+      active: false, inactive_reason: reason, inactive_at: new Date().toISOString(),
+      last_work_day: lastWorkDay, retirement_report_period: `${reportPeriod}-01`,
+    }).eq("id", retiringWorker.id).eq("branch", branch);
+    setRetiring(false);
+    if (error) { setRetirementError("No fue posible registrar el retiro."); return; }
+    setPersonnelRevision(revision => revision + 1);
+    setRetiringWorker(null);
+    setMessage(`Retiro registrado para el informe de ${reportPeriod}. El historial se conserva.`);
+    await loadWorkers();
+  };
+  const saveSigners = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!supabase) return;
+    const fields = new FormData(event.currentTarget);
+    const names = { manager_name: String(fields.get("manager") ?? "").trim(), accountant_name: String(fields.get("accountant") ?? "").trim() };
+    if (!names.manager_name || !names.accountant_name) return;
+    const { error } = await supabase.from("payroll_report_signers").upsert({ branch, ...names }, { onConflict: "branch" });
+    if (!error) setSigners(previous => ({ ...previous, [branch]: names }));
+    setMessage(error ? "No fue posible guardar los firmantes." : "Firmantes guardados para la sede.");
   };
   const savePeriod = async () => {
     if (!supabase || !userId) return; setSaving(true); setMessage("");
@@ -299,7 +374,7 @@ export default function Home() {
   const feeTotal = fees.reduce((sum, item) => { const detail = feeDetails[item.id] ?? { ...defaultFeeDetail(item.payment_mode), quantity: quantities[item.id] ?? defaultFeeDetail(item.payment_mode).quantity }; const gross = item.monthly_salary * detail.quantity; return sum + gross - gross * detail.withholding / 100 - gross * detail.ica / 1000 - detail.other; }, 0);
   const employerCost = labor.reduce((sum, row) => { const c = calculate(row); const base = c.salaryAndExtras + c.sickPay; return sum + base + c.transport + base * .12 + base * .00522 + base * .04 + (base + c.transport) * .1766666667 + base * .0416666667; }, 0);
   const permittedBranches: Branch[] = profile?.role === "MANAGER_ARMENIA" ? ["ARMENIA"] : ["MANIZALES", "ARMENIA"];
-  const report = payrollReport(labor, branch, period);
+  const report = payrollReport(labor, branch, period, personnel?.branch === branch ? personnel.rows : [], signers[branch]);
   const exportWorkbook = async () => {
     setMessage("");
     try {
@@ -371,11 +446,15 @@ export default function Home() {
         sheet.getRow(n).height = Math.max(18, Math.ceil((2 + report.notes.reduce((lines, note) => lines + Math.ceil(note.length / 150), 0)) * 16 / 4));
       }
       const signature = noteIndex + 11;
-      for (const [index, role] of reportSigners.entries()) {
+      for (const [index, { role, name }] of report.signers.entries()) {
         const [first, last] = index === 0 ? ["B", "F"] : ["H", "L"];
         sheet.mergeCells(`${first}${signature}:${last}${signature}`);
         sheet.mergeCells(`${first}${signature + 1}:${last}${signature + 1}`);
-        sheet.getCell(`${first}${signature}`).border = { bottom: boxed };
+        const signatureCell = sheet.getCell(`${first}${signature}`);
+        signatureCell.value = name;
+        signatureCell.alignment = center;
+        signatureCell.font = { name: "Calibri", bold: true, size: 14 };
+        signatureCell.border = { bottom: boxed };
         const label = sheet.getCell(`${first}${signature + 1}`);
         label.value = role;
         label.alignment = center;
@@ -398,12 +477,24 @@ export default function Home() {
   const nav: [View, string][] = [["payroll","Nómina mensual"],["staff","Colaboradores"],["fees","Honorarios"],["supports","Apoyos otra sede"],["costs","Costos del empleador"],["reports","Reportes"],["settings","Configuración"]];
   return <main><aside><div className="brand"><img className="brand-logo" src="/neumovida-logo.png" alt="Neumovida" /></div><nav>{nav.map(([key,label]) => <button key={key} className={view === key ? "active" : ""} onClick={() => setView(key)}>{label}</button>)}</nav><div className="security"><LockKeyhole size={17} /> Acceso por sede y auditoría</div></aside><section className="content"><header><div><p className="eyebrow">CONTROL INTERNO · {period}</p><h1>{title[view]}</h1><p className="sub">{view === "payroll" ? "Liquida y revisa novedades antes de cerrar el período." : "Información separada por tipo de vínculo y sede."}</p></div><div className="user"><span>GM</span><div><b>{profile?.display_name ?? sessionEmail}</b><small>{profile?.role === "MANAGER_MANIZALES" ? "Acceso Manizales y Armenia" : "Acceso Armenia"}</small></div><button onClick={signOut}>Salir</button></div></header><div className="toolbar"><label><MapPin size={17} /> Sede <select value={branch} onChange={e => setBranch(e.target.value as Branch)}>{permittedBranches.map(item => <option key={item}>{item}</option>)}</select></label><label>Período <input className="period-input" type="month" value={period} onChange={e => setPeriod(e.target.value)} /></label><span className="notice">{workers.length ? `${workers.length} personas clasificadas en ${branch}` : "Aún no hay personal cargado en esta sede"}</span>{branch === "ARMENIA" && <><button onClick={createArmeniaExample} disabled={demoLoading}>Cargar ejemplo Armenia</button><button className="danger" onClick={removeArmeniaExample} disabled={demoLoading}>Borrar ejemplo</button></>}{profile?.role === "MANAGER_MANIZALES" && <><input ref={importInput} className="file-input" type="file" accept=".xlsx,.xls,.csv" onChange={importExcel} /><button onClick={() => importInput.current?.click()} disabled={importing}><Upload size={17} /> {importing ? "Importando…" : "Importar Excel"}</button></>}{view === "payroll" && <><button onClick={exportWorkbook}><Download size={17} /> Descargar Excel</button><button className="primary" onClick={savePeriod} disabled={saving}><Save size={17} /> {saving ? "Guardando…" : "Guardar período"}</button></>}</div>{message && <p className="status">{message}</p>}
   {view === "payroll" && <><div className="summary"><article><small>Colaboradores</small><b>{labor.length}</b></article><article><small>Neto estimado</small><b>{money.format(payrollTotal)}</b></article><article><small>Estado del período</small><b className="draft">Borrador</b></article><article><small>Revisión requerida</small><b>Contable</b></article></div><div className="report-actions"><button type="button" onClick={() => setEditingPayroll(value => !value)}>{editingPayroll ? "Ver formato Excel" : "Editar novedades"}</button></div>{editingPayroll ? <PayrollTable rows={labor} total={payrollTotal} onUpdate={updateRow} onAdd={addCollaborator} /> : <PayrollReport report={report} />}{[1,6,12].includes(Number(period.slice(5))) && <BenefitsPanel rows={labor} period={period} />}</>}
-  {view === "staff" && <Directory rows={workers} empty="No hay personas registradas en esta sede." onAdd={addCollaborator} onEdit={editWorker} onRemove={removeCollaborator} />}
+  {view === "staff" && <Directory rows={workers} empty="No hay personas registradas en esta sede." onAdd={addCollaborator} onEdit={editWorker} onRemove={worker => { setRetirementError(""); setRetiringWorker(worker); }} />}
   {view === "fees" && <FeesTable rows={fees} details={feeDetails} total={feeTotal} onChange={(id, key, value) => setFeeDetails(current => ({ ...current, [id]: { ...(current[id] ?? defaultFeeDetail(fees.find(item => item.id === id)?.payment_mode ?? "MENSUAL")), [key]: asNumber(value) } }))} />}
   {view === "supports" && <SupportsTable rows={supports} />}
   {view === "costs" && <CostsTable rows={labor} total={employerCost} />}
   {view === "reports" && <><div className="report-actions"><button className="primary" onClick={exportWorkbook}><Download size={17} /> Descargar Excel de nómina</button></div><PayrollReport report={report} /></>}
-  {view === "settings" && <section className="module-panel"><h2>Parámetros de control</h2><div className="settings-grid"><span>Divisor mensual de horas <b>168</b></span><span>Salud trabajador <b>4%</b></span><span>Pensión trabajador <b>4%</b></span><span>Pensión empleador <b>12%</b></span><span>ARL referencial <b>0,522%</b></span><span>Caja compensación <b>4%</b></span><span>Hora extra diurna <b>125%</b></span></div><p>Se conserva el criterio de la plantilla histórica para las horas: salario ÷ 168. Los parámetros deben ser validados por contabilidad antes de cada período.</p><form className="password-form" onSubmit={changePassword}><h2>Seguridad de mi cuenta</h2><p>Cambia solo la contraseña de la cuenta con la que iniciaste sesión.</p><label>Contraseña actual<input type="password" value={currentPassword} onChange={e => setCurrentPassword(e.target.value)} required /></label><label>Nueva contraseña<input type="password" minLength={8} value={newPassword} onChange={e => setNewPassword(e.target.value)} required /></label><label>Confirmar nueva contraseña<input type="password" minLength={8} value={confirmPassword} onChange={e => setNewPassword(e.target.value)} required /></label><button className="primary" type="submit"><Save size={16} /> Cambiar contraseña</button></form></section>}
+  {view === "settings" && <section className="module-panel"><h2>Parámetros de control</h2><div className="settings-grid"><span>Divisor mensual de horas <b>168</b></span><span>Salud trabajador <b>4%</b></span><span>Pensión trabajador <b>4%</b></span><span>Pensión empleador <b>12%</b></span><span>ARL referencial <b>0,522%</b></span><span>Caja compensación <b>4%</b></span><span>Hora extra diurna <b>125%</b></span></div><p>Se conserva el criterio de la plantilla histórica para las horas: salario ÷ 168. Los parámetros deben ser validados por contabilidad antes de cada período.</p>{signers[branch] && <form key={branch} className="password-form" onSubmit={saveSigners}><h2>Firmantes del informe</h2>
+    <label>Nombre de la gerencia<input name="manager" defaultValue={signers[branch]?.manager_name} required /></label>
+    <label>Nombre del contador<input name="accountant" defaultValue={signers[branch]?.accountant_name} required /></label>
+    <button className="primary" type="submit"><Save size={16} /> Guardar firmantes</button>
+  </form>}<form className="password-form" onSubmit={changePassword}><h2>Seguridad de mi cuenta</h2><p>Cambia solo la contraseña de la cuenta con la que iniciaste sesión.</p><label>Contraseña actual<input type="password" value={currentPassword} onChange={e => setCurrentPassword(e.target.value)} required /></label><label>Nueva contraseña<input type="password" minLength={8} value={newPassword} onChange={e => setNewPassword(e.target.value)} required /></label><label>Confirmar nueva contraseña<input type="password" minLength={8} value={confirmPassword} onChange={e => setNewPassword(e.target.value)} required /></label><button className="primary" type="submit"><Save size={16} /> Cambiar contraseña</button></form></section>}
+  {retiringWorker && <div className="modal-backdrop"><form className="worker-form" onSubmit={saveRetirement}>
+    <h2>Registrar retiro</h2><p>{retiringWorker.full_name}</p>
+    <label>Último día trabajado<input type="date" name="lastWorkDay" min={retiringWorker.start_date ?? undefined} max={todayInBogota()} required /></label>
+    <label>Período en que se reporta el retiro<input type="month" name="reportPeriod" defaultValue={period} required /></label>
+    <label>Motivo del retiro<input name="reason" required /></label>
+    {retirementError && <p role="alert">{retirementError}</p>}
+    <div className="module-heading"><button type="button" disabled={retiring} onClick={() => setRetiringWorker(null)}>Cancelar</button><button type="submit" className="primary" disabled={retiring}>Registrar retiro</button></div>
+  </form></div>}
   {showWorkerForm && <WorkerForm draft={newWorker} onChange={setNewWorker} onCancel={() => setShowWorkerForm(false)} onSubmit={saveNewWorker} />}
   <p className="legal">Herramienta de control interno. Antes del pago, valide retenciones, PILA e incapacidades especiales.</p></section></main>;
 }
