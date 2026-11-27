@@ -581,3 +581,23 @@ main:not(.login-page) .payroll-card { box-shadow: 0 2px 10px #16304d08; }
   main:not(.login-page) > .content { padding: 20px 16px; }
 }
 @media (max-width: 1100px) { .payroll-card { grid-template-columns: 145px 1fr; } .amounts, .card-note { grid-column: 1 / -1; } .directory-card { grid-template-columns: 1fr 140px 115px; } .directory-card span:nth-of-type(2), .directory-card div:last-child { grid-column: auto; } }
+
+.payroll-report { background: #fff; border: 1px solid #c5d4e2; color: #232d37; font-family: Calibri, Arial, sans-serif; }
+.report-actions { display: flex; justify-content: flex-end; margin: 0 0 10px; }
+.report-title { background: #dce6f1; text-align: center; padding: 16px 12px; }
+.report-title h2 { margin: 0 0 4px; color: inherit; font-size: clamp(21px, 3vw, 32px); }
+.report-title p { margin: 3px 0; font-size: clamp(15px, 2vw, 22px); font-weight: 700; }
+.report-scroll { overflow-x: auto; }
+.payroll-report table { width: 100%; min-width: 2200px; table-layout: fixed; border-collapse: collapse; }
+.payroll-report th, .payroll-report td { border: 1px solid #b6c5d2; padding: 7px 8px; }
+.payroll-report th { text-align: center; white-space: normal; background: #dce6f1; }
+.payroll-report thead tr:first-child th { font-size: 15px; padding: 10px 4px; }
+.payroll-report tbody tr:nth-child(even) { background: #f6f9fc; }
+.payroll-report .report-number { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.payroll-report tbody td:last-child, .payroll-report tfoot { font-weight: 700; }
+.payroll-report tfoot td { background: #dce6f1; color: inherit; }
+.report-notes { margin: 18px 22px; padding: 12px 16px; background: #dce6f1; }
+.report-notes h3, .report-notes p { margin: 0; }
+.report-notes ul { margin: 6px 0 0; padding-left: 20px; overflow-wrap: anywhere; }
+.report-signatures { display: grid; grid-template-columns: repeat(2, minmax(0, 230px)); gap: 24px; padding: 40px 22px 20px; text-align: center; }
+.report-signatures div { border-top: 1px solid #687b8d; padding-top: 6px; }

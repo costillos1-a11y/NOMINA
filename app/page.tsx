@@ -28,7 +28,10 @@ function calculate(row: PayrollRow) {
   const holidayPay = row.holiday * hourlyRate * 2;
   const extraPay = additionalPay + overtimePay + holidayPay;
   const salaryAndExtras = basePay + extraPay + row.otherIncome;
-  const sickPay = dailySalary * (row.sick12 + row.sick3 * .6667 + row.sick91 * .5);
+  const minimumSickPay = 58364;
+  const sickPay = row.sick12 * Math.max(dailySalary, minimumSickPay)
+    + row.sick3 * Math.max(dailySalary * .6667, minimumSickPay)
+    + row.sick91 * Math.max(dailySalary * .5, minimumSickPay);
   const transport = row.salary <= 3501810 ? row.transportAllowance / 30 * worked : 0;
   const contributionBase = basePay + extraPay + sickPay;
   const health = contributionBase * .04;
@@ -46,8 +49,77 @@ function benefits(row: PayrollRow, period: string) {
   return null;
 }
 
+const reportHeaders = [
+  "N.º", "Nombre", "Identificación", "Días mes", "Salario base", "Valor hora extra diurna",
+  "Horas extra", "Salario", "Incapacidades 1–2 días", "Incapacidades 3 o más",
+  "Auxilio de transporte", "Liquidación de horas adicionales, festivas y extras", "Total ingresos",
+  "Fondo de salud", "Fondo de pensión", "Otros conceptos / anticipo de nómina", "Total deducciones", "Neto a pagar",
+];
+const reportGroups = [
+  ["Datos empleados", 4, "D9EAD3"], ["Ingresos", 3, "D9E1F2"], ["Incapacidades", 2, "EDC2BA"],
+  ["Auxilio y extras", 2, "FFFF00"], ["Antes de deducciones", 1, "F4DCD7"],
+  ["Deducciones", 4, "FFC000"], ["Pago", 1, "C9DAF8"],
+] as const;
+const reportWidths = [7, 53, 18, 15, 17, 16, 12, 14, 15, 15, 18, 18, 20, 17, 19, 14, 17, 17];
+const reportMoney = new Set([4, 5, 7, 10, 11, 12, 13, 14, 15, 16, 17]);
+const reportTotals = new Set([4, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]);
+const reportNumber = new Intl.NumberFormat("es-CO", { maximumFractionDigits: 2 });
+const reportSigners = ["Gerente", "Contador"] as const;
+
+function payrollReport(rows: PayrollRow[], branch: Branch, period: string) {
+  const [year, month] = period.split("-").map(Number);
+  const periodLabel = month >= 1 && month <= 12
+    ? new Intl.DateTimeFormat("es-CO", { month: "long", year: "numeric", timeZone: "UTC" }).format(new Date(Date.UTC(year, month - 1, 1)))
+    : period;
+  const headings = ["Nómina Detallada por Concepto", branch === "MANIZALES" ? "NEUMOVIDA CALDAS S.A.S." : "NEUMOVIDA · ARMENIA", `Nómina: mes de ${periodLabel}`];
+  const entries = rows.map((row, index) => {
+    const c = calculate(row);
+    return [index + 1, row.name, row.documentNumber ?? "", row.days, row.salary, c.hourlyRate * 1.25,
+      row.overtime, c.basePay + c.sickPay, row.sick12, row.sick3 + row.sick91, c.transport,
+      c.additionalPay + c.overtimePay + c.holidayPay, c.earned, c.health, c.pension, row.other, c.discounts, c.net];
+  });
+  const totals = reportHeaders.map((_, index) => index === 1 ? "TOTAL" : reportTotals.has(index)
+    ? entries.reduce((sum, row) => sum + Number(row[index]), 0) : "");
+  const notes = rows.flatMap(row => {
+    const details = [
+      row.note.trim(),
+      row.sick3 || row.sick91 ? `Incapacidad: ${row.sick3} día(s) del tramo 3–90 y ${row.sick91} del tramo 91–180.` : "",
+      row.otherIncome ? `Otros ingresos incluidos en el total: ${money.format(row.otherIncome)}.` : "",
+    ].filter(Boolean);
+    return details.length ? [`${row.name}: ${details.join(" ")}`] : [];
+  });
+  return { headings, entries, totals, notes };
+}
+
+function PayrollReport({ report }: { report: ReturnType<typeof payrollReport> }) {
+  const cells = (row: (string | number)[]) => row.map((value, index) => (
+    <td key={index} className={typeof value === "number" ? "report-number" : undefined}>
+      {typeof value === "number" ? reportNumber.format(value) : value}
+    </td>
+  ));
+  return <section className="payroll-report" aria-label="Nómina detallada por concepto">
+    <div className="report-title">{report.headings.map((heading, index) =>
+      index === 0 ? <h2 key={heading}>{heading}</h2> : <p key={heading}>{heading}</p>
+    )}</div>
+    <div className="report-scroll" tabIndex={0} aria-label="Cuadro de liquidación">
+      <table>
+        <colgroup>{reportWidths.map((width, index) => <col key={index} style={{ width: `${width * 7}px` }} />)}</colgroup>
+        <thead>
+          <tr><td />{reportGroups.map(([label, span, color]) => <th key={label} colSpan={span} style={{ backgroundColor: `#${color}` }}>{label}</th>)}</tr>
+          <tr>{reportHeaders.map(label => <th key={label} scope="col">{label}</th>)}</tr>
+        </thead>
+        <tbody>{report.entries.map(row => <tr key={row[0]}>{cells(row)}</tr>)}</tbody>
+        <tfoot><tr>{cells(report.totals)}</tr></tfoot>
+      </table>
+    </div>
+    <div className="report-notes"><h3>Notas</h3>{report.notes.length ? <ul>{report.notes.map((note, index) => <li key={index}>{note}</li>)}</ul> : <p>Sin notas registradas.</p>}</div>
+    <div className="report-signatures">{reportSigners.map(role => <div key={role}>{role}</div>)}</div>
+  </section>;
+}
+
 export default function Home() {
   const [view, setView] = useState<View>("payroll");
+  const [editingPayroll, setEditingPayroll] = useState(false);
   const [branch, setBranch] = useState<Branch>("MANIZALES");
   const [workers, setWorkers] = useState<Worker[]>([]);
   const [rows, setRows] = useState<PayrollRow[]>([]);
@@ -227,38 +299,110 @@ export default function Home() {
   const feeTotal = fees.reduce((sum, item) => { const detail = feeDetails[item.id] ?? { ...defaultFeeDetail(item.payment_mode), quantity: quantities[item.id] ?? defaultFeeDetail(item.payment_mode).quantity }; const gross = item.monthly_salary * detail.quantity; return sum + gross - gross * detail.withholding / 100 - gross * detail.ica / 1000 - detail.other; }, 0);
   const employerCost = labor.reduce((sum, row) => { const c = calculate(row); const base = c.salaryAndExtras + c.sickPay; return sum + base + c.transport + base * .12 + base * .00522 + base * .04 + (base + c.transport) * .1766666667 + base * .0416666667; }, 0);
   const permittedBranches: Branch[] = profile?.role === "MANAGER_ARMENIA" ? ["ARMENIA"] : ["MANIZALES", "ARMENIA"];
+  const report = payrollReport(labor, branch, period);
   const exportWorkbook = async () => {
-    const ExcelJS = await import("exceljs"); const workbook = new ExcelJS.Workbook(); const sheet = workbook.addWorksheet("Nómina mensual");
-    sheet.mergeCells("A1:N1"); sheet.getCell("A1").value = `NÓMINA MENSUAL · NEUMOVIDA · ${branch} · ${period}`; sheet.getCell("A1").font = { bold: true, size: 16, color: { argb: "FF07498E" } }; sheet.getRow(1).height = 28;
-    const logo = new Uint8Array(await (await fetch("/neumovida-logo-report.png")).arrayBuffer()); let raw = ""; logo.forEach(byte => { raw += String.fromCharCode(byte); }); sheet.addImage(workbook.addImage({ base64: `data:image/png;base64,${btoa(raw)}`, extension: "png" }), { tl: { col: 0, row: 1 }, ext: { width: 130, height: 130 } });
-    sheet.addRow([]); sheet.addRow([]); sheet.addRow([]); sheet.addRow([]);
-    const headers = ["Colaborador", "Salario mensual", "Días", "Permisos", "Incap. 1–2", "Incap. 3–90", "Incap. 91–180", "H. adicionales", "H. extra diurna", "H. dominical/festiva", "Otros ingresos", "Total devengado", "Pago incapacidad", "Auxilio transporte", "Salud 4%", "Pensión 4%", "Otros descuentos", "Neto a pagar", "Notas"];
-    const header = sheet.addRow(headers); header.eachCell(cell => { cell.font = { bold: true, color: { argb: "FFFFFFFF" } }; cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF07498E" } }; cell.alignment = { wrapText: true, vertical: "middle" }; });
-    labor.forEach(row => { const c = calculate(row); sheet.addRow([row.name,row.salary,row.days,row.unpaid,row.sick12,row.sick3,row.sick91,row.additional,row.overtime,row.holiday,row.otherIncome,c.salaryAndExtras,c.sickPay,c.transport,c.health,c.pension,row.other,c.net,row.note]); });
-    const totalRow = sheet.addRow(headers.map((_, index) => index === 0 ? "TOTAL NÓMINA" : index === headers.length - 2 ? payrollTotal : "")); totalRow.eachCell(cell => { cell.font = { bold: true }; cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFEAF3DF" } }; });
-    sheet.columns = [{ width: 34 },{ width: 16 },{ width: 8 },{ width: 10 },{ width: 11 },{ width: 12 },{ width: 14 },{ width: 13 },{ width: 14 },{ width: 17 },{ width: 16 },{ width: 18 },{ width: 16 },{ width: 18 },{ width: 14 },{ width: 14 },{ width: 16 },{ width: 16 },{ width: 42 }]; for (const i of [2, 11, 12, 13, 14, 15, 16, 17, 18]) sheet.getColumn(i).numFmt = '[$$-es-CO]#,##0;[Red]-[$$-es-CO]#,##0';
-    const addTable = (name: string, headers: string[], values: Array<Array<string | number>>, widths: number[]) => {
-      const page = workbook.addWorksheet(name); const heading = page.addRow(headers);
-      heading.eachCell(cell => { cell.font = { bold: true, color: { argb: "FFFFFFFF" } }; cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF07498E" } }; });
-      values.forEach(value => page.addRow(value)); page.columns = widths.map(width => ({ width }));
-      for (let index = 2; index <= headers.length; index += 1) page.getColumn(index).numFmt = '[$$-es-CO]#,##0;[Red]-[$$-es-CO]#,##0';
-    };
-    addTable("Honorarios", ["Profesional / proveedor", "Modalidad", "Tarifa", "Cantidad", "Bruto", "Rete fuente", "Rete ICA", "Otros", "Neto a pagar"], fees.map(item => { const detail = feeDetails[item.id] ?? { ...defaultFeeDetail(item.payment_mode), quantity: quantities[item.id] ?? defaultFeeDetail(item.payment_mode).quantity }; const gross = item.monthly_salary * detail.quantity; const withholding = gross * detail.withholding / 100; const ica = gross * detail.ica / 1000; return [item.full_name, item.payment_mode, item.monthly_salary, detail.quantity, gross, withholding, ica, detail.other, gross - withholding - ica - detail.other]; }), [38, 18, 16, 12, 17, 16, 14, 14, 18]);
-    addTable("Apoyos otra sede", ["Apoyo", "Rol", "Valor informado", "Observación"], supports.map(item => [item.full_name, item.role_title ?? "Apoyo de otra sede", item.monthly_salary, item.notes ?? ""]), [34, 28, 18, 45]);
-    addTable("Costos empleador", ["Colaborador", "Base", "Pensión emp.", "ARL", "Caja", "Provisiones", "Costo aproximado"], labor.map(row => { const calc = calculate(row); const base = calc.salaryAndExtras + calc.sickPay; const provisions = (base + calc.transport) * .1766666667 + base * .0416666667; return [row.name, base, base * .12, base * .00522, base * .04, provisions, base + calc.transport + base * .12 + base * .00522 + base * .04 + provisions]; }), [34, 16, 16, 14, 14, 16, 20]);
-    const link = document.createElement("a"); link.href = URL.createObjectURL(new Blob([await workbook.xlsx.writeBuffer() as BlobPart], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" })); link.download = `nomina-${branch.toLowerCase()}-${period}.xlsx`; link.click(); URL.revokeObjectURL(link.href);
+    setMessage("");
+    try {
+      const ExcelJS = await import("exceljs");
+      const workbook = new ExcelJS.Workbook();
+      const sheet = workbook.addWorksheet("Hoja1", { views: [{ showGridLines: false, state: "frozen", xSplit: 2, ySplit: 5 }] });
+      sheet.columns = reportWidths.map(width => ({ width }));
+      const fill = (color: string) => ({ type: "pattern" as const, pattern: "solid" as const, fgColor: { argb: `FF${color}` } });
+      const blue = "DCE6F1";
+      const center = { horizontal: "center" as const, vertical: "middle" as const, wrapText: true };
+      const boxed = { style: "thin" as const, color: { argb: "FFAAAAAA" } };
+      report.headings.forEach((heading, index) => {
+        const n = index + 1;
+        sheet.mergeCells(`B${n}:O${n}`);
+        const cell = sheet.getCell(`B${n}`);
+        cell.value = heading;
+        cell.fill = fill(blue);
+        cell.font = { name: "Calibri", bold: true, size: [30, 26, 20][index] };
+        cell.alignment = center;
+        sheet.getRow(n).height = [39, 34, 26][index];
+      });
+      let column = 2;
+      for (const [label, span, color] of reportGroups) {
+        if (span > 1) sheet.mergeCells(4, column, 4, column + span - 1);
+        const cell = sheet.getCell(4, column);
+        cell.value = label;
+        cell.fill = fill(color);
+        cell.font = { name: "Calibri", bold: true, size: 16 };
+        cell.alignment = center;
+        column += span;
+      }
+      sheet.getRow(4).height = 41;
+      sheet.getRow(5).values = reportHeaders;
+      sheet.getRow(5).height = 79;
+      for (const row of report.entries) sheet.addRow(row);
+      const totalIndex = Math.max(16, 6 + report.entries.length + 1);
+      sheet.getRow(totalIndex).values = report.totals;
+      for (let n = 5; n <= totalIndex; n += 1) {
+        const row = sheet.getRow(n);
+        if (n > 5) row.height = 19;
+        for (let j = 1; j <= reportHeaders.length; j += 1) {
+          const cell = row.getCell(j);
+          cell.font = { name: "Calibri", size: n === 5 ? 16 : 12, bold: n === 5 || n === totalIndex || j === 18 };
+          cell.border = { top: boxed, bottom: boxed, left: boxed, right: boxed };
+          if (n === 5 || n === totalIndex) cell.fill = fill(blue);
+          if (n === 5) cell.alignment = center;
+          else if (reportMoney.has(j - 1)) cell.numFmt = '#,##0.00;[Red]-#,##0.00';
+        }
+      }
+      report.entries.forEach((row, index) => {
+        const n = index + 6;
+        sheet.getCell(`F${n}`).value = { formula: `E${n}/210*1.25`, result: Number(row[5]) };
+        sheet.getCell(`Q${n}`).value = { formula: `SUM(N${n}:P${n})`, result: Number(row[16]) };
+        sheet.getCell(`R${n}`).value = { formula: `M${n}-Q${n}`, result: Number(row[17]) };
+      });
+      for (const index of reportTotals) {
+        const cell = sheet.getCell(totalIndex, index + 1);
+        const letter = String.fromCharCode(65 + index);
+        cell.value = { formula: `SUM(${letter}6:${letter}${totalIndex - 1})`, result: Number(report.totals[index]) };
+      }
+      const noteIndex = totalIndex + 3;
+      sheet.mergeCells(`B${noteIndex}:O${noteIndex + 3}`);
+      const notes = sheet.getCell(`B${noteIndex}`);
+      notes.value = ["NOTAS", ...report.notes].join("\n");
+      notes.fill = fill(blue);
+      notes.alignment = { vertical: "top", wrapText: true };
+      notes.font = { name: "Calibri", size: 12 };
+      for (let n = noteIndex; n <= noteIndex + 3; n += 1) {
+        sheet.getRow(n).height = Math.max(18, Math.ceil((2 + report.notes.reduce((lines, note) => lines + Math.ceil(note.length / 150), 0)) * 16 / 4));
+      }
+      const signature = noteIndex + 11;
+      for (const [index, role] of reportSigners.entries()) {
+        const [first, last] = index === 0 ? ["B", "F"] : ["H", "L"];
+        sheet.mergeCells(`${first}${signature}:${last}${signature}`);
+        sheet.mergeCells(`${first}${signature + 1}:${last}${signature + 1}`);
+        sheet.getCell(`${first}${signature}`).border = { bottom: boxed };
+        const label = sheet.getCell(`${first}${signature + 1}`);
+        label.value = role;
+        label.alignment = center;
+        label.font = { name: "Calibri", bold: true, size: 14 };
+      }
+      sheet.pageSetup = { orientation: "landscape", paperSize: 9, fitToPage: true, fitToWidth: 1, fitToHeight: 0, printArea: `A1:R${signature + 1}` };
+      const url = URL.createObjectURL(new Blob([await workbook.xlsx.writeBuffer() as BlobPart], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }));
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `NOMINA-${branch}-${period}.xlsx`;
+      link.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch {
+      setMessage("No se pudo generar el archivo Excel. Intenta descargarlo de nuevo.");
+    }
   };
 
   if (!ready) return <main className="login-page"><p>Iniciando Neumovida Nómina…</p></main>;
   if (!sessionEmail) return <main className="login-page"><form className="login-card" onSubmit={signIn}><img className="login-logo" src="/neumovida-logo.png" alt="Neumovida" /><h1>Ingresar</h1><p>Usa el correo y la contraseña asignados por Neumovida.</p><label>Correo electrónico<input type="email" value={email} onChange={e => setEmail(e.target.value)} required /></label><label>Contraseña<input type="password" value={password} onChange={e => setPassword(e.target.value)} required /></label>{authError && <p className="error">{authError}</p>}<button className="primary" type="submit"><LockKeyhole size={17} /> Ingresar</button></form></main>;
   const nav: [View, string][] = [["payroll","Nómina mensual"],["staff","Colaboradores"],["fees","Honorarios"],["supports","Apoyos otra sede"],["costs","Costos del empleador"],["reports","Reportes"],["settings","Configuración"]];
   return <main><aside><div className="brand"><img className="brand-logo" src="/neumovida-logo.png" alt="Neumovida" /></div><nav>{nav.map(([key,label]) => <button key={key} className={view === key ? "active" : ""} onClick={() => setView(key)}>{label}</button>)}</nav><div className="security"><LockKeyhole size={17} /> Acceso por sede y auditoría</div></aside><section className="content"><header><div><p className="eyebrow">CONTROL INTERNO · {period}</p><h1>{title[view]}</h1><p className="sub">{view === "payroll" ? "Liquida y revisa novedades antes de cerrar el período." : "Información separada por tipo de vínculo y sede."}</p></div><div className="user"><span>GM</span><div><b>{profile?.display_name ?? sessionEmail}</b><small>{profile?.role === "MANAGER_MANIZALES" ? "Acceso Manizales y Armenia" : "Acceso Armenia"}</small></div><button onClick={signOut}>Salir</button></div></header><div className="toolbar"><label><MapPin size={17} /> Sede <select value={branch} onChange={e => setBranch(e.target.value as Branch)}>{permittedBranches.map(item => <option key={item}>{item}</option>)}</select></label><label>Período <input className="period-input" type="month" value={period} onChange={e => setPeriod(e.target.value)} /></label><span className="notice">{workers.length ? `${workers.length} personas clasificadas en ${branch}` : "Aún no hay personal cargado en esta sede"}</span>{branch === "ARMENIA" && <><button onClick={createArmeniaExample} disabled={demoLoading}>Cargar ejemplo Armenia</button><button className="danger" onClick={removeArmeniaExample} disabled={demoLoading}>Borrar ejemplo</button></>}{profile?.role === "MANAGER_MANIZALES" && <><input ref={importInput} className="file-input" type="file" accept=".xlsx,.xls,.csv" onChange={importExcel} /><button onClick={() => importInput.current?.click()} disabled={importing}><Upload size={17} /> {importing ? "Importando…" : "Importar Excel"}</button></>}{view === "payroll" && <><button onClick={exportWorkbook}><Download size={17} /> Descargar Excel</button><button className="primary" onClick={savePeriod} disabled={saving}><Save size={17} /> {saving ? "Guardando…" : "Guardar período"}</button></>}</div>{message && <p className="status">{message}</p>}
-  {view === "payroll" && <><div className="summary"><article><small>Colaboradores</small><b>{labor.length}</b></article><article><small>Neto estimado</small><b>{money.format(payrollTotal)}</b></article><article><small>Estado del período</small><b className="draft">Borrador</b></article><article><small>Revisión requerida</small><b>Contable</b></article></div><PayrollTable rows={labor} total={payrollTotal} onUpdate={updateRow} onAdd={addCollaborator} />{[1,6,12].includes(Number(period.slice(5))) && <BenefitsPanel rows={labor} period={period} />}</>}
+  {view === "payroll" && <><div className="summary"><article><small>Colaboradores</small><b>{labor.length}</b></article><article><small>Neto estimado</small><b>{money.format(payrollTotal)}</b></article><article><small>Estado del período</small><b className="draft">Borrador</b></article><article><small>Revisión requerida</small><b>Contable</b></article></div><div className="report-actions"><button type="button" onClick={() => setEditingPayroll(value => !value)}>{editingPayroll ? "Ver formato Excel" : "Editar novedades"}</button></div>{editingPayroll ? <PayrollTable rows={labor} total={payrollTotal} onUpdate={updateRow} onAdd={addCollaborator} /> : <PayrollReport report={report} />}{[1,6,12].includes(Number(period.slice(5))) && <BenefitsPanel rows={labor} period={period} />}</>}
   {view === "staff" && <Directory rows={workers} empty="No hay personas registradas en esta sede." onAdd={addCollaborator} onEdit={editWorker} onRemove={removeCollaborator} />}
   {view === "fees" && <FeesTable rows={fees} details={feeDetails} total={feeTotal} onChange={(id, key, value) => setFeeDetails(current => ({ ...current, [id]: { ...(current[id] ?? defaultFeeDetail(fees.find(item => item.id === id)?.payment_mode ?? "MENSUAL")), [key]: asNumber(value) } }))} />}
   {view === "supports" && <SupportsTable rows={supports} />}
   {view === "costs" && <CostsTable rows={labor} total={employerCost} />}
-  {view === "reports" && <section className="module-panel"><h2>Relación mensual</h2><p>Descarga la nómina laboral de la sede seleccionada en Excel, con logo y valores calculados.</p><button className="primary" onClick={exportWorkbook}><Download size={17} /> Descargar Excel de nómina</button></section>}
+  {view === "reports" && <><div className="report-actions"><button className="primary" onClick={exportWorkbook}><Download size={17} /> Descargar Excel de nómina</button></div><PayrollReport report={report} /></>}
   {view === "settings" && <section className="module-panel"><h2>Parámetros de control</h2><div className="settings-grid"><span>Divisor mensual de horas <b>168</b></span><span>Salud trabajador <b>4%</b></span><span>Pensión trabajador <b>4%</b></span><span>Pensión empleador <b>12%</b></span><span>ARL referencial <b>0,522%</b></span><span>Caja compensación <b>4%</b></span><span>Hora extra diurna <b>125%</b></span></div><p>Se conserva el criterio de la plantilla histórica para las horas: salario ÷ 168. Los parámetros deben ser validados por contabilidad antes de cada período.</p><form className="password-form" onSubmit={changePassword}><h2>Seguridad de mi cuenta</h2><p>Cambia solo la contraseña de la cuenta con la que iniciaste sesión.</p><label>Contraseña actual<input type="password" value={currentPassword} onChange={e => setCurrentPassword(e.target.value)} required /></label><label>Nueva contraseña<input type="password" minLength={8} value={newPassword} onChange={e => setNewPassword(e.target.value)} required /></label><label>Confirmar nueva contraseña<input type="password" minLength={8} value={confirmPassword} onChange={e => setNewPassword(e.target.value)} required /></label><button className="primary" type="submit"><Save size={16} /> Cambiar contraseña</button></form></section>}
   {showWorkerForm && <WorkerForm draft={newWorker} onChange={setNewWorker} onCancel={() => setShowWorkerForm(false)} onSubmit={saveNewWorker} />}
   <p className="legal">Herramienta de control interno. Antes del pago, valide retenciones, PILA e incapacidades especiales.</p></section></main>;
