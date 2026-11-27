@@ -447,8 +447,8 @@ tfoot td {
 .payroll-grid-head,
 .payroll-grid-row {
   display: grid;
-  grid-template-columns: minmax(200px, 1.65fr) repeat(9, minmax(48px, .42fr)) minmax(105px, .85fr) minmax(105px, .85fr) minmax(115px, .95fr) minmax(155px, 1.2fr);
-  min-width: 1180px;
+  grid-template-columns: minmax(200px, 1.65fr) repeat(10, minmax(48px, .42fr)) minmax(105px, .85fr) minmax(105px, .85fr) minmax(115px, .95fr) minmax(155px, 1.2fr);
+  min-width: 1230px;
 }
 .payroll-grid-head { background: #eef5fa; color: #395a77; font-size: 11px; font-weight: bold; }
 .payroll-grid-head span { min-height: 56px; display: grid; place-items: center; padding: 7px 4px; text-align: center; border-right: 1px solid #dce7ef; }
