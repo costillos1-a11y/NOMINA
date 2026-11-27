@@ -8,7 +8,7 @@ type Branch = "MANIZALES" | "ARMENIA";
 type View = "payroll" | "staff" | "fees" | "supports" | "costs" | "reports" | "settings";
 type Category = "LABORAL" | "HONORARIOS" | "APOYO_OTRA_SEDE";
 type Profile = { display_name: string; role: "MANAGER_MANIZALES" | "MANAGER_ARMENIA" };
-type ReportSigners = { manager_name: string; accountant_name: string };
+type ReportSigners = { manager_name: string; accountant_name: string; manager_signature?: string | null };
 type PersonnelDates = { full_name: string; start_date: string | null; last_work_day: string | null; retirement_report_period: string | null };
 type Worker = { id: string; full_name: string; document_number: string | null; monthly_salary: number; transport_allowance: number; category: Category; payment_mode: "MENSUAL" | "PROCEDIMIENTO" | "HORA" | "REFERENCIA"; role_title: string | null; notes: string | null; start_date: string | null };
 type PayrollRow = { id: string; name: string; documentNumber: string | null; salary: number; transportAllowance: number; startDate: string | null; days: number; unpaid: number; sick12: number; sick3: number; sick91: number; additional: number; overtime: number; holiday: number; otherIncome: number; other: number; note: string };
@@ -105,8 +105,28 @@ function payrollReport(rows: PayrollRow[], branch: Branch, period: string, perso
     ].filter(Boolean);
     return details.length ? [`${row.name}: ${details.join(" ")}`] : [];
   });
-  const signers = [{ role: "Gerente", name: names?.manager_name ?? "" }, { role: "Contador", name: names?.accountant_name ?? "" }];
+  const signers = [{ role: "Gerente", name: names?.manager_name ?? "", image: names?.manager_signature }, { role: "Contador", name: names?.accountant_name ?? "" }];
   return { headings, entries, totals, notes: [...personnelNotes(personnel, period), ...notes], signers };
+}
+
+async function prepareSignature(file: File) {
+  const bitmap = await createImageBitmap(file);
+  try {
+    const canvas = document.createElement("canvas");
+    canvas.width = 540;
+    canvas.height = 216;
+    const context = canvas.getContext("2d");
+    if (!context) throw new Error("No se pudo preparar la firma.");
+    const scale = Math.min(canvas.width / bitmap.width, canvas.height / bitmap.height);
+    const width = bitmap.width * scale;
+    const height = bitmap.height * scale;
+    context.fillStyle = "#fff";
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    context.drawImage(bitmap, (canvas.width - width) / 2, (canvas.height - height) / 2, width, height);
+    return canvas.toDataURL("image/jpeg", .94);
+  } finally {
+    bitmap.close();
+  }
 }
 
 function PayrollReport({ report }: { report: ReturnType<typeof payrollReport> }) {
@@ -131,7 +151,10 @@ function PayrollReport({ report }: { report: ReturnType<typeof payrollReport> })
       </table>
     </div>
     <div className="report-notes"><h3>Notas</h3>{report.notes.length ? <ul>{report.notes.map((note, index) => <li key={index}>{note}</li>)}</ul> : <p>Sin notas registradas.</p>}</div>
-    <div className="report-signatures">{report.signers.map(({ role, name }) => <div key={role}>{name && <><strong>{name}</strong><br /></>}{role}</div>)}</div>
+    <div className="report-signatures">{report.signers.map(({ role, name, image }) => <section key={role}>
+      {image && <img src={image} alt={`Firma de ${name}`} width={180} height={72} />}
+      <div>{name && <><strong>{name}</strong><br /></>}{role}</div>
+    </section>)}</div>
   </section>;
 }
 
@@ -196,7 +219,7 @@ export default function Home() {
     const loadReportDetails = async () => {
       const [movements, names] = await Promise.all([
         supabase.from("employees").select("full_name,start_date,last_work_day,retirement_report_period").eq("branch", branch).eq("category", "LABORAL").order("full_name"),
-        supabase.from("payroll_report_signers").select("manager_name,accountant_name").eq("branch", branch).maybeSingle(),
+        supabase.from("payroll_report_signers").select("manager_name,accountant_name,manager_signature").eq("branch", branch).maybeSingle(),
       ]);
       if (!current) return;
       if (movements.error || names.error) {
@@ -326,11 +349,30 @@ export default function Home() {
   const saveSigners = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!supabase) return;
-    const fields = new FormData(event.currentTarget);
+    const form = event.currentTarget;
+    const fields = new FormData(form);
     const names = { manager_name: String(fields.get("manager") ?? "").trim(), accountant_name: String(fields.get("accountant") ?? "").trim() };
     if (!names.manager_name || !names.accountant_name) return;
-    const { error } = await supabase.from("payroll_report_signers").upsert({ branch, ...names }, { onConflict: "branch" });
-    if (!error) setSigners(previous => ({ ...previous, [branch]: names }));
+    const current = signers[branch];
+    const file = fields.get("managerSignature");
+    let image = current?.manager_name === names.manager_name ? current.manager_signature ?? null : null;
+    if (file instanceof File && file.size) {
+      try {
+        if (!["image/jpeg", "image/png"].includes(file.type) || file.size > 5 * 1024 * 1024) throw new Error();
+        image = await prepareSignature(file);
+      } catch {
+        setMessage("Selecciona una imagen JPG o PNG válida de hasta 5 MB.");
+        return;
+      }
+    }
+    const { data, error } = await supabase.from("payroll_report_signers")
+      .upsert({ branch, ...names, manager_signature: image }, { onConflict: "branch" })
+      .select("manager_name,accountant_name,manager_signature").single();
+    if (!error) {
+      setSigners(previous => ({ ...previous, [branch]: data }));
+      const input = form.querySelector<HTMLInputElement>('input[name="managerSignature"]');
+      if (input) input.value = "";
+    }
     setMessage(error ? "No fue posible guardar los firmantes." : "Firmantes guardados para la sede.");
   };
   const savePeriod = async () => {
@@ -446,7 +488,7 @@ export default function Home() {
         sheet.getRow(n).height = Math.max(18, Math.ceil((2 + report.notes.reduce((lines, note) => lines + Math.ceil(note.length / 150), 0)) * 16 / 4));
       }
       const signature = noteIndex + 11;
-      for (const [index, { role, name }] of report.signers.entries()) {
+      for (const [index, { role, name, image }] of report.signers.entries()) {
         const [first, last] = index === 0 ? ["B", "F"] : ["H", "L"];
         sheet.mergeCells(`${first}${signature}:${last}${signature}`);
         sheet.mergeCells(`${first}${signature + 1}:${last}${signature + 1}`);
@@ -455,6 +497,10 @@ export default function Home() {
         signatureCell.alignment = center;
         signatureCell.font = { name: "Calibri", bold: true, size: 14 };
         signatureCell.border = { bottom: boxed };
+        if (image) {
+          const imageId = workbook.addImage({ base64: image, extension: "jpeg" });
+          sheet.addImage(imageId, { tl: { col: 2, row: signature - 5 }, ext: { width: 180, height: 72 } });
+        }
         const label = sheet.getCell(`${first}${signature + 1}`);
         label.value = role;
         label.alignment = center;
@@ -485,6 +531,8 @@ export default function Home() {
   {view === "settings" && <section className="module-panel"><h2>Parámetros de control</h2><div className="settings-grid"><span>Divisor mensual de horas <b>168</b></span><span>Salud trabajador <b>4%</b></span><span>Pensión trabajador <b>4%</b></span><span>Pensión empleador <b>12%</b></span><span>ARL referencial <b>0,522%</b></span><span>Caja compensación <b>4%</b></span><span>Hora extra diurna <b>125%</b></span></div><p>Se conserva el criterio de la plantilla histórica para las horas: salario ÷ 168. Los parámetros deben ser validados por contabilidad antes de cada período.</p>{signers[branch] && <form key={branch} className="password-form" onSubmit={saveSigners}><h2>Firmantes del informe</h2>
     <label>Nombre de la gerencia<input name="manager" defaultValue={signers[branch]?.manager_name} required /></label>
     <label>Nombre del contador<input name="accountant" defaultValue={signers[branch]?.accountant_name} required /></label>
+    <label>Firma de Gerencia<input type="file" name="managerSignature" accept="image/jpeg,image/png" /></label>
+    {signers[branch]?.manager_signature && <img src={signers[branch]?.manager_signature ?? undefined} alt="Firma de Gerencia guardada" width={180} height={72} />}
     <button className="primary" type="submit"><Save size={16} /> Guardar firmantes</button>
   </form>}<form className="password-form" onSubmit={changePassword}><h2>Seguridad de mi cuenta</h2><p>Cambia solo la contraseña de la cuenta con la que iniciaste sesión.</p><label>Contraseña actual<input type="password" value={currentPassword} onChange={e => setCurrentPassword(e.target.value)} required /></label><label>Nueva contraseña<input type="password" minLength={8} value={newPassword} onChange={e => setNewPassword(e.target.value)} required /></label><label>Confirmar nueva contraseña<input type="password" minLength={8} value={confirmPassword} onChange={e => setNewPassword(e.target.value)} required /></label><button className="primary" type="submit"><Save size={16} /> Cambiar contraseña</button></form></section>}
   {retiringWorker && <div className="modal-backdrop"><form className="worker-form" onSubmit={saveRetirement}>
