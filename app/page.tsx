@@ -3,6 +3,9 @@
 import { createBrowserClient } from "@supabase/ssr";
 import { ChevronDown, Download, FileSpreadsheet, LockKeyhole, MapPin, Pencil, Plus, Save, Upload, UserMinus } from "lucide-react";
 import { ChangeEvent, FormEvent, useEffect, useMemo, useRef, useState } from "react";
+import FeeCalendar from "./fee-calendar";
+import { feeCalendarStart } from "./fee-calculations";
+import type { FeeRule } from "./fee-calculations";
 
 type Branch = "MANIZALES" | "ARMENIA";
 type View = "payroll" | "staff" | "fees" | "supports" | "costs" | "reports" | "settings";
@@ -10,7 +13,7 @@ type Category = "LABORAL" | "HONORARIOS" | "APOYO_OTRA_SEDE";
 type Profile = { display_name: string; role: "MANAGER_MANIZALES" | "MANAGER_ARMENIA" };
 type ReportSigners = { manager_name: string; accountant_name: string; manager_signature?: string | null };
 type PersonnelDates = { full_name: string; start_date: string | null; last_work_day: string | null; retirement_report_period: string | null };
-type Worker = { id: string; full_name: string; document_number: string | null; monthly_salary: number; transport_allowance: number; category: Category; payment_mode: "MENSUAL" | "PROCEDIMIENTO" | "HORA" | "REFERENCIA"; role_title: string | null; notes: string | null; start_date: string | null };
+type Worker = { id: string; full_name: string; document_number: string | null; monthly_salary: number; transport_allowance: number; category: Category; payment_mode: "MENSUAL" | "PROCEDIMIENTO" | "HORA" | "REFERENCIA"; role_title: string | null; notes: string | null; start_date: string | null; fee_calendar_rule: FeeRule | null };
 type PayrollRow = { id: string; name: string; documentNumber: string | null; salary: number; transportAllowance: number; startDate: string | null; days: number; unpaid: number; sick12: number; sick3: number; sick91: number; additional: number; overtime: number; holiday: number; otherIncome: number; other: number; note: string };
 type WorkerDraft = { id?: string; full_name: string; document_number: string; role_title: string; monthly_salary: string; category: Category; payment_mode: "MENSUAL" | "PROCEDIMIENTO" | "HORA" | "REFERENCIA"; notes: string; start_date: string };
 
@@ -165,6 +168,7 @@ export default function Home() {
   const [editingPayroll, setEditingPayroll] = useState(false);
   const [branch, setBranch] = useState<Branch>("MANIZALES");
   const [workers, setWorkers] = useState<Worker[]>([]);
+  const [workersLoadedFor, setWorkersLoadedFor] = useState("");
   const [personnel, setPersonnel] = useState<{ branch: Branch; rows: PersonnelDates[] } | null>(null);
   const [signers, setSigners] = useState<Partial<Record<Branch, ReportSigners>>>({});
   const [retiringWorker, setRetiringWorker] = useState<Worker | null>(null);
@@ -203,7 +207,7 @@ export default function Home() {
   useEffect(() => { if (supabase && sessionEmail) supabase.from("profiles").select("display_name, role").single().then(({ data }) => setProfile(data as Profile | null)); }, [supabase, sessionEmail]);
   const loadWorkers = async () => {
     if (!supabase || !sessionEmail) return;
-    const { data, error } = await supabase.from("employees").select("id, full_name, document_number, monthly_salary, transport_allowance, category, payment_mode, role_title, notes, start_date").eq("branch", branch).eq("active", true).order("full_name");
+    const { data, error } = await supabase.from("employees").select("id, full_name, document_number, monthly_salary, transport_allowance, category, payment_mode, role_title, notes, start_date, fee_calendar_rule").eq("branch", branch).eq("active", true).order("full_name");
     if (error) { setMessage("Falta aplicar la actualización de clasificación de personal en la base de datos."); return; }
     const next = (data ?? []).map(item => ({ ...item, monthly_salary: Number(item.monthly_salary), transport_allowance: Number(item.transport_allowance) })) as Worker[];
     const { data: currentPeriod } = await supabase.from("payroll_periods").select("id").eq("branch", branch).eq("period", `${period}-01`).maybeSingle();
@@ -211,8 +215,8 @@ export default function Home() {
     const { data: entries } = currentPeriod ? await supabase.from("payroll_entries").select("employee_id,days_in_period,unpaid_leave_days,sick_days_1_2,sick_days_3_plus,sick_days_91_180,additional_hours,daytime_overtime_hours,sunday_holiday_hours,other_income,other_deductions,notes").eq("period_id", currentPeriod.id) : { data: [] };
     const { data: honorariumEntries } = currentPeriod ? await supabase.from("honorarium_entries").select("employee_id,quantity,withholding_rate,ica_rate,other_withholdings").eq("period_id", currentPeriod.id) : { data: [] };
     const byWorker = new Map((entries ?? []).map(entry => [entry.employee_id, entry]));
-    const detailMap = Object.fromEntries((honorariumEntries ?? []).map(item => [item.employee_id, { quantity: Number(item.quantity), withholding: Number(item.withholding_rate) || 11, ica: Number(item.ica_rate) || 3.7, other: Number(item.other_withholdings) }]));
-    setFeeDetails(detailMap); setWorkers(next); setRows(next.filter(item => item.category === "LABORAL").map(item => { const entry = byWorker.get(item.id); return { id: item.id, name: item.full_name, documentNumber: item.document_number, salary: item.monthly_salary, transportAllowance: item.transport_allowance, startDate: item.start_date, days: Number(entry?.days_in_period ?? 30), unpaid: Number(entry?.unpaid_leave_days ?? 0), sick12: Number(entry?.sick_days_1_2 ?? 0), sick3: Number(entry?.sick_days_3_plus ?? 0), sick91: Number(entry?.sick_days_91_180 ?? 0), additional: Number(entry?.additional_hours ?? 0), overtime: Number(entry?.daytime_overtime_hours ?? 0), holiday: Number(entry?.sunday_holiday_hours ?? 0), otherIncome: Number(entry?.other_income ?? 0), other: Number(entry?.other_deductions ?? 0), note: entry?.notes ?? "" }; }));
+    const detailMap = Object.fromEntries((honorariumEntries ?? []).map(item => [item.employee_id, { quantity: Number(item.quantity), withholding: Number(item.withholding_rate ?? 11), ica: Number(item.ica_rate ?? 3.7), other: Number(item.other_withholdings) }]));
+    setWorkersLoadedFor(branch + period); setFeeDetails(detailMap); setWorkers(next); setRows(next.filter(item => item.category === "LABORAL").map(item => { const entry = byWorker.get(item.id); return { id: item.id, name: item.full_name, documentNumber: item.document_number, salary: item.monthly_salary, transportAllowance: item.transport_allowance, startDate: item.start_date, days: Number(entry?.days_in_period ?? 30), unpaid: Number(entry?.unpaid_leave_days ?? 0), sick12: Number(entry?.sick_days_1_2 ?? 0), sick3: Number(entry?.sick_days_3_plus ?? 0), sick91: Number(entry?.sick_days_91_180 ?? 0), additional: Number(entry?.additional_hours ?? 0), overtime: Number(entry?.daytime_overtime_hours ?? 0), holiday: Number(entry?.sunday_holiday_hours ?? 0), otherIncome: Number(entry?.other_income ?? 0), other: Number(entry?.other_deductions ?? 0), note: entry?.notes ?? "" }; }));
   };
   useEffect(() => { void loadWorkers(); }, [sessionEmail, branch, period]);
   useEffect(() => {
@@ -413,7 +417,7 @@ export default function Home() {
     setDemoLoading(true); const { error } = await supabase.from("employees").delete().eq("branch", "ARMENIA").eq("notes", exampleMarker);
     setDemoLoading(false); setMessage(error ? "No se pudo eliminar el ejemplo. Si ya guardaste un período con estos registros, retíralos desde Colaboradores." : "Nómina de ejemplo eliminada."); await loadWorkers();
   };
-  const labor = rows; const fees = workers.filter(item => item.category === "HONORARIOS"); const supports = workers.filter(item => item.category === "APOYO_OTRA_SEDE");
+  const labor = rows; const fees = workers.filter(item => item.category === "HONORARIOS" && (period >= feeCalendarStart || item.fee_calendar_rule !== "cardenas")); const supports = workers.filter(item => item.category === "APOYO_OTRA_SEDE");
   const payrollTotal = labor.reduce((sum, row) => {
     const net = calculate(row).net;
     return sum + (roundPayrollFor(period) ? wholePesoNet(net) : net);
@@ -530,7 +534,13 @@ export default function Home() {
   return <main><aside><div className="brand"><img className="brand-logo" src="/neumovida-logo.png" alt="Neumovida" /></div><nav>{nav.map(([key,label]) => <button key={key} className={view === key ? "active" : ""} onClick={() => setView(key)}>{label}</button>)}</nav><div className="security"><LockKeyhole size={17} /> Acceso por sede y auditoría</div></aside><section className="content"><header><div><p className="eyebrow">CONTROL INTERNO · {period}</p><h1>{title[view]}</h1><p className="sub">{view === "payroll" ? "Liquida y revisa novedades antes de cerrar el período." : "Información separada por tipo de vínculo y sede."}</p></div><div className="user"><span>GM</span><div><b>{profile?.display_name ?? sessionEmail}</b><small>{profile?.role === "MANAGER_MANIZALES" ? "Acceso Manizales y Armenia" : "Acceso Armenia"}</small></div><button onClick={signOut}>Salir</button></div></header><div className="toolbar"><label><MapPin size={17} /> Sede <select value={branch} onChange={e => setBranch(e.target.value as Branch)}>{permittedBranches.map(item => <option key={item}>{item}</option>)}</select></label><label>Período <input className="period-input" type="month" value={period} onChange={e => setPeriod(e.target.value)} /></label><span className="notice">{workers.length ? `${workers.length} personas clasificadas en ${branch}` : "Aún no hay personal cargado en esta sede"}</span>{branch === "ARMENIA" && <><button onClick={createArmeniaExample} disabled={demoLoading}>Cargar ejemplo Armenia</button><button className="danger" onClick={removeArmeniaExample} disabled={demoLoading}>Borrar ejemplo</button></>}{profile?.role === "MANAGER_MANIZALES" && <><input ref={importInput} className="file-input" type="file" accept=".xlsx,.xls,.csv" onChange={importExcel} /><button onClick={() => importInput.current?.click()} disabled={importing}><Upload size={17} /> {importing ? "Importando…" : "Importar Excel"}</button></>}{view === "payroll" && <><button onClick={exportWorkbook}><Download size={17} /> Descargar Excel</button><button className="primary" onClick={savePeriod} disabled={saving}><Save size={17} /> {saving ? "Guardando…" : "Guardar período"}</button></>}</div>{message && <p className="status">{message}</p>}
   {view === "payroll" && <><div className="summary"><article><small>Colaboradores</small><b>{labor.length}</b></article><article><small>Neto estimado</small><b>{money.format(payrollTotal)}</b></article><article><small>Estado del período</small><b className="draft">Borrador</b></article><article><small>Revisión requerida</small><b>Contable</b></article></div><div className="report-actions"><button type="button" onClick={() => setEditingPayroll(value => !value)}>{editingPayroll ? "Ver formato Excel" : "Editar novedades"}</button></div>{editingPayroll ? <PayrollTable rows={labor} total={payrollTotal} roundNet={roundPayrollFor(period)} onUpdate={updateRow} onAdd={addCollaborator} /> : <PayrollReport report={report} />}{[1,6,12].includes(Number(period.slice(5))) && <BenefitsPanel rows={labor} period={period} />}</>}
   {view === "staff" && <Directory rows={workers} empty="No hay personas registradas en esta sede." onAdd={addCollaborator} onEdit={editWorker} onRemove={worker => { setRetirementError(""); setRetiringWorker(worker); }} />}
-  {view === "fees" && <FeesTable rows={fees} details={feeDetails} total={feeTotal} onChange={(id, key, value) => setFeeDetails(current => ({ ...current, [id]: { ...(current[id] ?? defaultFeeDetail(fees.find(item => item.id === id)?.payment_mode ?? "MENSUAL")), [key]: asNumber(value) } }))} />}
+  {view === "fees" && <>
+    {period >= feeCalendarStart && supabase && workersLoadedFor === branch + period && <FeeCalendar key={branch} professionals={fees} period={period} client={supabase} legacyDetails={feeDetails} />}
+    <details open={period < feeCalendarStart} className="module-panel"><summary>Honorarios · registro mensual manual</summary>
+      <p>Registro histórico y liquidaciones manuales. Los importes de este registro no se suman al calendario.</p>
+      <FeesTable rows={fees} details={feeDetails} total={feeTotal} onChange={(id, key, value) => setFeeDetails(current => ({ ...current, [id]: { ...(current[id] ?? defaultFeeDetail(fees.find(item => item.id === id)?.payment_mode ?? "MENSUAL")), [key]: asNumber(value) } }))} />
+    </details>
+  </>}
   {view === "supports" && <SupportsTable rows={supports} />}
   {view === "costs" && <CostsTable rows={labor} total={employerCost} />}
   {view === "reports" && <><div className="report-actions"><button className="primary" onClick={exportWorkbook}><Download size={17} /> Descargar Excel de nómina</button></div><PayrollReport report={report} /></>}

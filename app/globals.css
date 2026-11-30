@@ -604,3 +604,19 @@ main:not(.login-page) .payroll-card { box-shadow: 0 2px 10px #16304d08; }
 
 .report-signatures { align-items: end; }
 .report-signatures img { display: block; margin: 0 auto 5px; max-width: 100%; height: auto; }
+
+.fee-calendar > label { display: grid; gap: 6px; max-width: 480px; margin-bottom: 16px; }
+.fee-calendar-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(240px, .8fr); gap: 20px; }
+.fee-month { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; align-content: start; text-align: center; }
+.fee-month button { display: grid; align-content: center; justify-content: center; min-height: 48px; padding: 3px; }
+.fee-month button.worked { background: #e8f5eb; border-color: #5b9b70; }
+.fee-month button[aria-pressed="true"] { outline: 2px solid #07498e; outline-offset: -2px; }
+.fee-month button small { font-size: 9px; }
+.fee-day, .fee-rates { display: grid; gap: 8px; padding: 12px; border: 1px solid #dce6f1; border-radius: 7px; }
+.fee-rates { margin: 15px 0; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.fee-rates h3, .fee-rates p { grid-column: 1 / -1; margin: 0; }
+.fee-day label, .fee-rates label { display: grid; gap: 4px; min-width: 0; }
+.fee-summary-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(155px, 1fr)); gap: 8px; }
+.fee-summary-grid > div { padding: 10px; background: #eef5fa; border-radius: 6px; }
+.fee-summary-grid dd { margin: 5px 0 0; font-weight: 700; }
+@media (max-width: 800px) { .fee-calendar-layout, .fee-rates { grid-template-columns: 1fr; } }
