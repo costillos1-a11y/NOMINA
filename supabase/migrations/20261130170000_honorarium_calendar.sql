@@ -60,14 +60,19 @@ begin
   get diagnostics affected = row_count;
   if affected <> 1 then raise exception 'Jaime: expected one professional'; end if;
 
-  if exists (
-    select 1 from public.employees
-    where branch = 'MANIZALES' and translate(lower(full_name), 'áéíóú', 'aeiou') like '%cardenas%'
-  ) then
-    raise exception 'Existing Cardenas record requires verification';
+  update public.employees set fee_calendar_rule = 'cardenas'
+  where branch = 'MANIZALES' and full_name = 'Dr. José Ricardo Cárdenas'
+    and category = 'HONORARIOS' and active;
+  get diagnostics affected = row_count;
+  if affected = 0 then
+    if exists (
+      select 1 from public.employees
+      where branch = 'MANIZALES' and translate(lower(full_name), 'áéíóú', 'aeiou') like '%cardenas%'
+    ) then
+      raise exception 'Existing Cardenas record requires verification';
+    end if;
+    insert into public.employees (branch, full_name, category, payment_mode, monthly_salary, transport_allowance, fee_calendar_rule)
+    values ('MANIZALES', 'Dr. José Ricardo Cárdenas', 'HONORARIOS', 'HORA', 160000, 0, 'cardenas');
   end if;
-
-  insert into public.employees (branch, full_name, category, payment_mode, monthly_salary, transport_allowance, fee_calendar_rule)
-  values ('MANIZALES', 'Dr. José Ricardo Cárdenas', 'HONORARIOS', 'HORA', 160000, 0, 'cardenas');
 end $provision$;
 commit;
